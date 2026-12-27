@@ -6,7 +6,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, available_timezones
 
 from dotenv import load_dotenv
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    Update,
+)
 from telegram.error import BadRequest
 from telegram.ext import (
     Application,
@@ -14,6 +19,8 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     JobQueue,
+    MessageHandler,
+    filters,
 )
 
 # Сообщения о работе бота и об ошибках будут видны в терминале
@@ -46,11 +53,15 @@ ZONE_BUTTONS = [
     "America/New_York",
 ]
 
+# Кнопки "когда напомнить": значение для parse_time (tomorrow обрабатывается отдельно)
+TIME_BUTTONS = [["10m", "30m", "60m"], ["180m", "tomorrow"]]
+
 # Все ответы бота на двух языках. В фигурные скобки потом подставляются значения
 TEXTS = {
     "en": {
         "help": (
-            "How to set a reminder:\n"
+            "Just send me what to remind you about, or use the buttons below.\n\n"
+            "Commands work too:\n"
             "/remind 18:30 buy bread (at this time)\n"
             "/remind 10m check the kettle (in 10 minutes)\n\n"
             "/list show your reminders\n"
@@ -75,6 +86,24 @@ TEXTS = {
         "snooze_button": "⏰ In {minutes} min",
         "snooze_gone": "This reminder can't be snoozed anymore.",
         "language_set": "Done, I'll speak English.",
+        "menu_new": "➕ New reminder",
+        "menu_list": "📋 My reminders",
+        "menu_zone": "🌍 Time zone",
+        "menu_language": "🌐 Language",
+        "ask_text": "What should I remind you about?",
+        "ask_time": "When should I remind you?\n📝 {text}\n\nTap a button or type a time: 18:30 or 45m",
+        "time_10m": "10 min",
+        "time_30m": "30 min",
+        "time_60m": "1 hour",
+        "time_180m": "3 hours",
+        "time_tomorrow": "Tomorrow 9:00",
+        "time_abort": "✖ Don't save",
+        "aborted": "OK, nothing saved.",
+        "draft_gone": "That draft is gone. Send the text again.",
+        "command_start": "Show the menu",
+        "command_list": "My reminders",
+        "command_timezone": "Choose a time zone",
+        "command_language": "Choose a language",
         "timezone_usage": (
             "Your time zone: {zone}, it is {now:%H:%M} now.\n\n"
             "Tap a button, or send another one like this:\n"
@@ -85,7 +114,8 @@ TEXTS = {
     },
     "ru": {
         "help": (
-            "Как поставить напоминание:\n"
+            "Просто напиши, о чём напомнить, или жми кнопки внизу.\n\n"
+            "Команды тоже работают:\n"
             "/remind 18:30 купить хлеб (в указанное время)\n"
             "/remind 10m проверить чайник (через 10 минут)\n\n"
             "/list показать напоминания\n"
@@ -110,6 +140,24 @@ TEXTS = {
         "snooze_button": "⏰ Через {minutes} мин",
         "snooze_gone": "Это напоминание уже нельзя отложить.",
         "language_set": "Готово, говорю по-русски.",
+        "menu_new": "➕ Напомнить",
+        "menu_list": "📋 Мои напоминания",
+        "menu_zone": "🌍 Часовой пояс",
+        "menu_language": "🌐 Язык",
+        "ask_text": "О чём напомнить?",
+        "ask_time": "Когда напомнить?\n📝 {text}\n\nНажми кнопку или напиши время: 18:30 или 45m",
+        "time_10m": "10 мин",
+        "time_30m": "30 мин",
+        "time_60m": "1 час",
+        "time_180m": "3 часа",
+        "time_tomorrow": "Завтра в 9:00",
+        "time_abort": "✖ Не сохранять",
+        "aborted": "Ладно, ничего не сохранил.",
+        "draft_gone": "Черновик потерялся. Отправь текст ещё раз.",
+        "command_start": "Показать меню",
+        "command_list": "Мои напоминания",
+        "command_timezone": "Выбрать часовой пояс",
+        "command_language": "Выбрать язык",
         "timezone_usage": (
             "Твой часовой пояс: {zone}, сейчас {now:%H:%M}.\n\n"
             "Нажми кнопку или напиши другой вот так:\n"
@@ -219,7 +267,9 @@ async def restore(app: Application) -> None:
 # Что делать, когда пришла команда /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
-    await message.reply_text(t(message.chat_id, "start") + t(message.chat_id, "help"))
+    context.chat_data.pop("draft", None)
+    greeting = t(message.chat_id, "start") + t(message.chat_id, "help")
+    await message.reply_text(greeting, reply_markup=menu_keyboard(message.chat_id))
 
 
 # Сохраняет напоминание в базе и ставит будильник
@@ -280,6 +330,89 @@ def build_list(chat_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
     return "\n".join(lines), InlineKeyboardMarkup(keyboard)
 
 
+# Постоянные кнопки внизу чата
+def menu_keyboard(chat_id: int) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        [
+            [t(chat_id, "menu_new"), t(chat_id, "menu_list")],
+            [t(chat_id, "menu_zone"), t(chat_id, "menu_language")],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+def time_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(t(chat_id, f"time_{value}"), callback_data=f"time:{value}") for value in row]
+        for row in TIME_BUTTONS
+    ]
+    rows.append([InlineKeyboardButton(t(chat_id, "time_abort"), callback_data="time:abort")])
+    return InlineKeyboardMarkup(rows)
+
+
+# Время из кнопки или из того, что человек напечатал
+def choose_time(value: str, chat_id: int) -> datetime | None:
+    now = datetime.now(get_zone(chat_id))
+    if value == "tomorrow":
+        return (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    return parse_time(value, now)
+
+
+# Обычное сообщение без команды: кнопка меню, время или текст напоминания
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    chat_id = message.chat_id
+    text = message.text.strip()
+    # Кнопку меню узнаём на любом языке: клавиатура могла остаться от прошлого
+    pressed = next(
+        (key for words in TEXTS.values() for key, word in words.items() if key.startswith("menu_") and word == text),
+        None,
+    )
+    if pressed:
+        context.chat_data.pop("draft", None)
+        context.args = []
+        if pressed == "menu_new":
+            await message.reply_text(t(chat_id, "ask_text"), reply_markup=menu_keyboard(chat_id))
+        elif pressed == "menu_list":
+            await list_reminders(update, context)
+        elif pressed == "menu_zone":
+            await set_timezone(update, context)
+        else:
+            await language(update, context)
+        return
+
+    # Черновик есть и прислали время: сохраняем
+    draft = context.chat_data.get("draft")
+    when = choose_time(text, chat_id) if draft else None
+    if when:
+        del context.chat_data["draft"]
+        name, saved_text = draft
+        add_reminder(context.job_queue, name, chat_id, when, saved_text)
+        await message.reply_text(t(chat_id, "saved", when=when, text=saved_text))
+        return
+
+    # Иначе это текст нового напоминания
+    if len(text) > MAX_TEXT:
+        await message.reply_text(t(chat_id, "too_long", limit=MAX_TEXT))
+        return
+    context.chat_data["draft"] = (f"{chat_id}:{message.message_id}", text)
+    await message.reply_text(t(chat_id, "ask_time", text=text), reply_markup=time_keyboard(chat_id))
+
+
+# Подсказки команд, которые Telegram показывает при вводе "/"
+async def set_commands(app: Application) -> None:
+    for lang, code in (("en", None), ("ru", "ru")):
+        commands = [(name, TEXTS[lang][f"command_{name}"]) for name in ("start", "list", "timezone", "language")]
+        await app.bot.set_my_commands(commands, language_code=code)
+
+
+# Всё, что нужно сделать при запуске
+async def on_startup(app: Application) -> None:
+    await restore(app)
+    await set_commands(app)
+
+
 # Что делать, когда пришла команда /language
 async def language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
@@ -289,7 +422,7 @@ async def language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     db("INSERT OR REPLACE INTO settings VALUES (?, ?)", (message.chat_id, lang))
-    await message.reply_text(t(message.chat_id, "language_set"))
+    await message.reply_text(t(message.chat_id, "language_set"), reply_markup=menu_keyboard(message.chat_id))
 
 
 # Что делать, когда пришла команда /timezone
@@ -370,6 +503,8 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         db("INSERT OR REPLACE INTO settings VALUES (?, ?)", (chat_id, value))
         await query.answer()
         await edit(query, t(chat_id, "language_set"))
+        # Нижние кнопки меняются только вместе с новым сообщением
+        await context.bot.send_message(chat_id, t(chat_id, "help"), reply_markup=menu_keyboard(chat_id))
 
     elif action == "zone" and value in ZONE_BUTTONS:
         db("INSERT OR REPLACE INTO timezones VALUES (?, ?)", (chat_id, value))
@@ -382,6 +517,22 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         found = delete_reminder(context.job_queue, f"{chat_id}:{value}")
         await query.answer(t(chat_id, "cancelled" if found else "not_found"))
         await edit(query, *build_list(chat_id))
+
+    elif action == "time":
+        draft = context.chat_data.pop("draft", None)
+        await query.answer()
+        if value == "abort":
+            await edit(query, t(chat_id, "aborted"))
+            return
+
+        when = choose_time(value, chat_id)
+        if draft is None or when is None:
+            await edit(query, t(chat_id, "draft_gone"))
+            return
+
+        name, text = draft
+        add_reminder(context.job_queue, name, chat_id, when, text)
+        await edit(query, t(chat_id, "saved", when=when, text=text))
 
     elif action == "snooze":
         name = f"{chat_id}:{value}"
@@ -437,7 +588,7 @@ def main() -> None:
     if not token:
         raise SystemExit("Не найден BOT_TOKEN. Проверь файл .env")
 
-    app = Application.builder().token(token).post_init(restore).build()
+    app = Application.builder().token(token).post_init(on_startup).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("remind", remind))
     app.add_handler(CommandHandler("list", list_reminders))
@@ -445,6 +596,9 @@ def main() -> None:
     app.add_handler(CommandHandler("language", language))
     app.add_handler(CommandHandler("timezone", set_timezone))
     app.add_handler(CallbackQueryHandler(button))
+    # Только новые сообщения: правка старого не должна создавать напоминание
+    text_only = filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE
+    app.add_handler(MessageHandler(text_only, on_text))
 
     print("Бот запущен. Остановить: Ctrl+C")
     app.run_polling()

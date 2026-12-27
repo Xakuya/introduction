@@ -6,6 +6,12 @@ Saves a reminder from a command and sends it at the right time.
 
 The bot speaks English and Russian.
 
+## Buttons
+
+No commands needed: send any text, then tap when to remind you (10 minutes, 30 minutes, 1 hour, 3 hours, tomorrow 9:00) or type a time.
+
+The menu at the bottom opens your reminders, time zone and language. Reminders can be cancelled or snoozed for 10 minutes with a button.
+
 ## Commands
 
 | Command | What it does |
