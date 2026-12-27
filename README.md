@@ -1,7 +1,7 @@
+**English** | [Русский](README.ru.md)
+
 # introduction
 
+## Projects
 
-
-## Проекты
-
-- [Бот-напоминалка для Telegram](reminder-bot/): Python, SQLite
+- [Telegram reminder bot](reminder-bot/): Python, SQLite

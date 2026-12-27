@@ -1,27 +1,31 @@
-# Бот-напоминалка для Telegram
+**English** | [Русский](README.ru.md)
 
-Запоминает напоминание по команде и присылает его в нужное время.
+# Telegram reminder bot
 
-## Команды
+Saves a reminder from a command and sends it at the right time.
 
-| Команда | Что делает |
+The bot itself currently replies in Russian.
+
+## Commands
+
+| Command | What it does |
 |---|---|
-| `/remind 18:30 купить хлеб` | напомнит в указанное время (по Ташкенту, UTC+5) |
-| `/remind 10m проверить чайник` | напомнит через 10 минут |
-| `/list` | покажет активные напоминания |
-| `/cancel 26` | отменит напоминание с номером из списка |
+| `/remind 18:30 buy bread` | reminds you at the given time (Tashkent time, UTC+5) |
+| `/remind 10m check the kettle` | reminds you in 10 minutes |
+| `/list` | shows active reminders |
+| `/cancel 26` | cancels the reminder with that number from the list |
 
-Если отредактировать команду `/remind`, напоминание заменится. Напоминания хранятся в SQLite и не пропадают после перезапуска.
+Editing a `/remind` command replaces the reminder. Reminders are stored in SQLite and survive a restart.
 
-## Стек
+## Stack
 
 Python, python-telegram-bot (JobQueue), SQLite, python-dotenv.
 
-## Запуск (Windows)
+## Running it (Windows)
 
-1. Получите токен у [@BotFather](https://t.me/BotFather).
-2. В папке `reminder-bot` создайте файл `.env` со строкой `BOT_TOKEN=ваш_токен`.
-3. Выполните:
+1. Get a token from [@BotFather](https://t.me/BotFather).
+2. In the `reminder-bot` folder, create a `.env` file with the line `BOT_TOKEN=your_token`.
+3. Run:
 
 ```
 python -m venv .venv
@@ -29,4 +33,4 @@ python -m venv .venv
 .venv\Scripts\python.exe bot.py
 ```
 
-Проверено на Python 3.14.
+Tested on Python 3.14.
