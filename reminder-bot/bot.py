@@ -22,13 +22,62 @@ MAX_TEXT = 1000
 # "Тетрадка" с напоминаниями: файл рядом с bot.py
 DB_PATH = Path(__file__).with_name("reminders.db")
 
-HELP = (
-    "Как поставить напоминание:\n"
-    "/remind 18:30 купить хлеб (в указанное время по Ташкенту)\n"
-    "/remind 10m проверить чайник (через 10 минут)\n\n"
-    "/list показать напоминания\n"
-    "/cancel 26 отменить напоминание с номером 26"
-)
+# Язык, пока человек не выбрал свой
+DEFAULT_LANG = "en"
+
+# Все ответы бота на двух языках. В фигурные скобки потом подставляются значения
+TEXTS = {
+    "en": {
+        "help": (
+            "How to set a reminder:\n"
+            "/remind 18:30 buy bread (at this time, Tashkent time)\n"
+            "/remind 10m check the kettle (in 10 minutes)\n\n"
+            "/list show your reminders\n"
+            "/cancel 26 cancel reminder number 26\n"
+            "/language ru сменить язык на русский"
+        ),
+        "start": "Hi! I'm a reminder bot.\n\n",
+        "bad_time": "I didn't understand the time.\n\n",
+        "too_long": "Too long. Keep it under {limit} characters.",
+        "saved": "Got it. I'll remind you on {when:%d.%m at %H:%M}: {text}",
+        "empty": "No reminders.",
+        "list_title": "Your reminders:",
+        "list_line": "№{number}: {when:%d.%m at %H:%M}, {text}",
+        "list_more": "And {count} more.",
+        "list_hint": "\nTo cancel: /cancel number",
+        "cancel_usage": "Send a number from /list, for example: /cancel 26",
+        "not_found": "There is no reminder with that number. Check /list",
+        "cancelled": "Cancelled.",
+        "reminder": "Reminder: {text}",
+        "language_usage": "Choose a language: /language en or /language ru",
+        "language_set": "Done, I'll speak English.",
+    },
+    "ru": {
+        "help": (
+            "Как поставить напоминание:\n"
+            "/remind 18:30 купить хлеб (в указанное время по Ташкенту)\n"
+            "/remind 10m проверить чайник (через 10 минут)\n\n"
+            "/list показать напоминания\n"
+            "/cancel 26 отменить напоминание с номером 26\n"
+            "/language en switch to English"
+        ),
+        "start": "Привет! Я бот-напоминалка.\n\n",
+        "bad_time": "Не понял время.\n\n",
+        "too_long": "Слишком длинно. Уложись в {limit} символов.",
+        "saved": "Запомнил. Напомню {when:%d.%m в %H:%M}: {text}",
+        "empty": "Напоминаний нет.",
+        "list_title": "Твои напоминания:",
+        "list_line": "№{number}: {when:%d.%m в %H:%M}, {text}",
+        "list_more": "И ещё {count}.",
+        "list_hint": "\nОтменить: /cancel номер",
+        "cancel_usage": "Напиши номер из /list, например: /cancel 26",
+        "not_found": "Нет напоминания с таким номером. Посмотри /list",
+        "cancelled": "Отменил.",
+        "reminder": "Напоминаю: {text}",
+        "language_usage": "Выбери язык: /language en или /language ru",
+        "language_set": "Готово, говорю по-русски.",
+    },
+}
 
 
 # Превращает "18:30" или "10m" в точную дату и время. Если не получилось, возвращает None
@@ -65,6 +114,18 @@ def init_db() -> None:
         "CREATE TABLE IF NOT EXISTS reminders "
         "(name TEXT PRIMARY KEY, chat_id INTEGER, due TEXT, text TEXT)"
     )
+    # Выбранный язык каждого чата
+    db("CREATE TABLE IF NOT EXISTS settings (chat_id INTEGER PRIMARY KEY, lang TEXT)")
+
+
+def get_lang(chat_id: int) -> str:
+    rows = db("SELECT lang FROM settings WHERE chat_id = ?", (chat_id,))
+    return rows[0][0] if rows else DEFAULT_LANG
+
+
+# Возвращает фразу на языке этого чата
+def t(chat_id: int, key: str, **values) -> str:
+    return TEXTS[get_lang(chat_id)][key].format(**values)
 
 
 # Ставит будильник
@@ -97,7 +158,20 @@ async def restore(app: Application) -> None:
 
 # Что делать, когда пришла команда /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text("Привет! Я бот-напоминалка.\n\n" + HELP)
+    message = update.effective_message
+    await message.reply_text(t(message.chat_id, "start") + t(message.chat_id, "help"))
+
+
+# Что делать, когда пришла команда /language
+async def language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    lang = context.args[0].lower() if len(context.args) == 1 else ""
+    if lang not in TEXTS:
+        await message.reply_text(t(message.chat_id, "language_usage"))
+        return
+
+    db("INSERT OR REPLACE INTO settings VALUES (?, ?)", (message.chat_id, lang))
+    await message.reply_text(t(message.chat_id, "language_set"))
 
 
 # Что делать, когда пришла команда /remind
@@ -105,18 +179,18 @@ async def remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     # context.args это слова после команды: ["18:30", "купить", "хлеб"]
     if len(context.args) < 2:
-        await message.reply_text(HELP)
+        await message.reply_text(t(message.chat_id, "help"))
         return
 
     now = datetime.now(TASHKENT)
     when = parse_time(context.args[0], now)
     if when is None:
-        await message.reply_text("Не понял время.\n\n" + HELP)
+        await message.reply_text(t(message.chat_id, "bad_time") + t(message.chat_id, "help"))
         return
 
     text = " ".join(context.args[1:])
     if len(text) > MAX_TEXT:
-        await message.reply_text(f"Слишком длинно. Уложись в {MAX_TEXT} символов.")
+        await message.reply_text(t(message.chat_id, "too_long", limit=MAX_TEXT))
         return
 
     # Имя будильника: номер чата и номер сообщения с командой
@@ -127,7 +201,7 @@ async def remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         (name, message.chat_id, when.isoformat(), text),
     )
     schedule(context.job_queue, name, message.chat_id, when, text)
-    await message.reply_text(f"Запомнил. Напомню {when:%d.%m в %H:%M}: {text}")
+    await message.reply_text(t(message.chat_id, "saved", when=when, text=text))
 
 
 # Что делать, когда пришла команда /list
@@ -138,18 +212,19 @@ async def list_reminders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         (message.chat_id,),
     )
     if not rows:
-        await message.reply_text("Напоминаний нет.")
+        await message.reply_text(t(message.chat_id, "empty"))
         return
 
-    lines = ["Твои напоминания:"]
+    lines = [t(message.chat_id, "list_title")]
     for name, due, text in rows[:30]:  # не больше 30, чтобы влезть в одно сообщение
         number = name.split(":")[1]
         if len(text) > 60:
             text = text[:60] + "..."
-        lines.append(f"№{number}: {datetime.fromisoformat(due):%d.%m в %H:%M}, {text}")
+        when = datetime.fromisoformat(due)
+        lines.append(t(message.chat_id, "list_line", number=number, when=when, text=text))
     if len(rows) > 30:
-        lines.append(f"И ещё {len(rows) - 30}.")
-    lines.append("\nОтменить: /cancel номер")
+        lines.append(t(message.chat_id, "list_more", count=len(rows) - 30))
+    lines.append(t(message.chat_id, "list_hint"))
     await message.reply_text("\n".join(lines))
 
 
@@ -157,25 +232,26 @@ async def list_reminders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if len(context.args) != 1:
-        await message.reply_text("Напиши номер из /list, например: /cancel 26")
+        await message.reply_text(t(message.chat_id, "cancel_usage"))
         return
 
     # Номер чата в имени не даёт отменить чужое напоминание
     name = f"{message.chat_id}:{context.args[0].lstrip('№')}"
     if not db("SELECT 1 FROM reminders WHERE name = ?", (name,)):
-        await message.reply_text("Нет напоминания с таким номером. Посмотри /list")
+        await message.reply_text(t(message.chat_id, "not_found"))
         return
 
     db("DELETE FROM reminders WHERE name = ?", (name,))
     for job in context.job_queue.get_jobs_by_name(name):
         job.schedule_removal()
-    await message.reply_text("Отменил.")
+    await message.reply_text(t(message.chat_id, "cancelled"))
 
 
 # Эту функцию запускает "будильник", когда пришло время
 async def send_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        await context.bot.send_message(context.job.chat_id, f"Напоминаю: {context.job.data}")
+        chat_id = context.job.chat_id
+        await context.bot.send_message(chat_id, t(chat_id, "reminder", text=context.job.data))
     finally:
         # Вычёркиваем из базы, даже если отправить не вышло (например, бота заблокировали)
         db("DELETE FROM reminders WHERE name = ?", (context.job.name,))
@@ -193,6 +269,7 @@ def main() -> None:
     app.add_handler(CommandHandler("remind", remind))
     app.add_handler(CommandHandler("list", list_reminders))
     app.add_handler(CommandHandler("cancel", cancel))
+    app.add_handler(CommandHandler("language", language))
 
     print("Бот запущен. Остановить: Ctrl+C")
     app.run_polling()

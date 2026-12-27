@@ -4,7 +4,7 @@
 
 Saves a reminder from a command and sends it at the right time.
 
-The bot itself currently replies in Russian.
+The bot speaks English and Russian.
 
 ## Commands
 
@@ -12,6 +12,7 @@ The bot itself currently replies in Russian.
 |---|---|
 | `/remind 18:30 buy bread` | reminds you at the given time (Tashkent time, UTC+5) |
 | `/remind 10m check the kettle` | reminds you in 10 minutes |
+| `/language ru` | switches the language (`en` or `ru`) |
 | `/list` | shows active reminders |
 | `/cancel 26` | cancels the reminder with that number from the list |
 
