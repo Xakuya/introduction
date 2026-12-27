@@ -10,9 +10,10 @@ The bot speaks English and Russian.
 
 | Command | What it does |
 |---|---|
-| `/remind 18:30 buy bread` | reminds you at the given time (Tashkent time, UTC+5) |
+| `/remind 18:30 buy bread` | reminds you at the given time in your time zone |
 | `/remind 10m check the kettle` | reminds you in 10 minutes |
 | `/language ru` | switches the language (`en` or `ru`) |
+| `/timezone Europe/London` | sets your time zone (Asia/Tashkent by default) |
 | `/list` | shows active reminders |
 | `/cancel 26` | cancels the reminder with that number from the list |
 

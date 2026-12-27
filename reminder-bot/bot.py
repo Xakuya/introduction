@@ -3,6 +3,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, available_timezones
 
 from dotenv import load_dotenv
 from telegram import Update
@@ -13,8 +14,8 @@ logging.basicConfig(format="%(asctime)s %(levelname)s: %(message)s", level=loggi
 # httpx пишет в лог адреса запросов, а в них есть токен. Оставляем только предупреждения
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-# Часовой пояс Ташкента: UTC+5
-TASHKENT = timezone(timedelta(hours=5))
+# Часовой пояс, пока человек не выбрал свой
+DEFAULT_TZ = "Asia/Tashkent"
 
 # Самый длинный текст напоминания. Telegram не принимает сообщения длиннее 4096 символов
 MAX_TEXT = 1000
@@ -30,10 +31,11 @@ TEXTS = {
     "en": {
         "help": (
             "How to set a reminder:\n"
-            "/remind 18:30 buy bread (at this time, Tashkent time)\n"
+            "/remind 18:30 buy bread (at this time)\n"
             "/remind 10m check the kettle (in 10 minutes)\n\n"
             "/list show your reminders\n"
             "/cancel 26 cancel reminder number 26\n"
+            "/timezone Europe/London set your time zone\n"
             "/language ru сменить язык на русский"
         ),
         "start": "Hi! I'm a reminder bot.\n\n",
@@ -51,14 +53,24 @@ TEXTS = {
         "reminder": "Reminder: {text}",
         "language_usage": "Choose a language: /language en or /language ru",
         "language_set": "Done, I'll speak English.",
+        "timezone_usage": (
+            "Your time zone: {zone}, it is {now:%H:%M} now.\n\n"
+            "To change it, send for example:\n"
+            "/timezone Europe/London\n"
+            "/timezone America/New_York\n"
+            "/timezone Asia/Tashkent"
+        ),
+        "timezone_set": "Time zone saved: {zone}. It is {now:%H:%M} there now.",
+        "timezone_unknown": "I don't know that time zone. Example: /timezone Europe/London",
     },
     "ru": {
         "help": (
             "Как поставить напоминание:\n"
-            "/remind 18:30 купить хлеб (в указанное время по Ташкенту)\n"
+            "/remind 18:30 купить хлеб (в указанное время)\n"
             "/remind 10m проверить чайник (через 10 минут)\n\n"
             "/list показать напоминания\n"
             "/cancel 26 отменить напоминание с номером 26\n"
+            "/timezone Europe/Moscow выбрать часовой пояс\n"
             "/language en switch to English"
         ),
         "start": "Привет! Я бот-напоминалка.\n\n",
@@ -76,6 +88,15 @@ TEXTS = {
         "reminder": "Напоминаю: {text}",
         "language_usage": "Выбери язык: /language en или /language ru",
         "language_set": "Готово, говорю по-русски.",
+        "timezone_usage": (
+            "Твой часовой пояс: {zone}, сейчас {now:%H:%M}.\n\n"
+            "Чтобы сменить, напиши, например:\n"
+            "/timezone Europe/Moscow\n"
+            "/timezone Asia/Almaty\n"
+            "/timezone Asia/Tashkent"
+        ),
+        "timezone_set": "Часовой пояс сохранён: {zone}. Там сейчас {now:%H:%M}.",
+        "timezone_unknown": "Не знаю такой часовой пояс. Пример: /timezone Europe/Moscow",
     },
 }
 
@@ -85,7 +106,9 @@ def parse_time(value: str, now: datetime) -> datetime | None:
     if value.endswith("m"):
         minutes = value[:-1]
         if minutes.isdecimal() and len(minutes) <= 5 and int(minutes) > 0:
-            return now + timedelta(minutes=int(minutes))
+            # Считаем через UTC: в странах с переводом часов иначе можно промахнуться на час
+            later = now.astimezone(timezone.utc) + timedelta(minutes=int(minutes))
+            return later.astimezone(now.tzinfo)
         return None
 
     try:
@@ -116,6 +139,21 @@ def init_db() -> None:
     )
     # Выбранный язык каждого чата
     db("CREATE TABLE IF NOT EXISTS settings (chat_id INTEGER PRIMARY KEY, lang TEXT)")
+    # Часовой пояс каждого чата
+    db("CREATE TABLE IF NOT EXISTS timezones (chat_id INTEGER PRIMARY KEY, zone TEXT)")
+
+
+def get_zone(chat_id: int) -> ZoneInfo:
+    rows = db("SELECT zone FROM timezones WHERE chat_id = ?", (chat_id,))
+    return ZoneInfo(rows[0][0] if rows else DEFAULT_TZ)
+
+
+# Ищет пояс по названию, не обращая внимания на большие и маленькие буквы
+def find_zone(name: str) -> str | None:
+    for zone in available_timezones():
+        if zone.lower() == name.lower():
+            return zone
+    return None
 
 
 def get_lang(chat_id: int) -> str:
@@ -150,7 +188,7 @@ async def restore(app: Application) -> None:
     init_db()
     rows = db("SELECT name, chat_id, due, text FROM reminders")
     # Просроченные отправим через пару секунд после запуска
-    soon = datetime.now(TASHKENT) + timedelta(seconds=3)
+    soon = datetime.now(timezone.utc) + timedelta(seconds=3)
     for name, chat_id, due, text in rows:
         schedule(app.job_queue, name, chat_id, max(datetime.fromisoformat(due), soon), text)
     logging.info("Восстановлено напоминаний: %s", len(rows))
@@ -174,6 +212,25 @@ async def language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await message.reply_text(t(message.chat_id, "language_set"))
 
 
+# Что делать, когда пришла команда /timezone
+async def set_timezone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    chat_id = message.chat_id
+    if not context.args:
+        zone = get_zone(chat_id)
+        await message.reply_text(t(chat_id, "timezone_usage", zone=zone.key, now=datetime.now(zone)))
+        return
+
+    name = find_zone(context.args[0])
+    if name is None:
+        await message.reply_text(t(chat_id, "timezone_unknown"))
+        return
+
+    db("INSERT OR REPLACE INTO timezones VALUES (?, ?)", (chat_id, name))
+    now = datetime.now(ZoneInfo(name))
+    await message.reply_text(t(chat_id, "timezone_set", zone=name, now=now))
+
+
 # Что делать, когда пришла команда /remind
 async def remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
@@ -182,7 +239,7 @@ async def remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(t(message.chat_id, "help"))
         return
 
-    now = datetime.now(TASHKENT)
+    now = datetime.now(get_zone(message.chat_id))
     when = parse_time(context.args[0], now)
     if when is None:
         await message.reply_text(t(message.chat_id, "bad_time") + t(message.chat_id, "help"))
@@ -208,7 +265,7 @@ async def remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def list_reminders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     rows = db(
-        "SELECT name, due, text FROM reminders WHERE chat_id = ? ORDER BY due",
+        "SELECT name, due, text FROM reminders WHERE chat_id = ? ORDER BY julianday(due)",
         (message.chat_id,),
     )
     if not rows:
@@ -216,11 +273,12 @@ async def list_reminders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     lines = [t(message.chat_id, "list_title")]
+    zone = get_zone(message.chat_id)
     for name, due, text in rows[:30]:  # не больше 30, чтобы влезть в одно сообщение
         number = name.split(":")[1]
         if len(text) > 60:
             text = text[:60] + "..."
-        when = datetime.fromisoformat(due)
+        when = datetime.fromisoformat(due).astimezone(zone)
         lines.append(t(message.chat_id, "list_line", number=number, when=when, text=text))
     if len(rows) > 30:
         lines.append(t(message.chat_id, "list_more", count=len(rows) - 30))
@@ -270,6 +328,7 @@ def main() -> None:
     app.add_handler(CommandHandler("list", list_reminders))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("language", language))
+    app.add_handler(CommandHandler("timezone", set_timezone))
 
     print("Бот запущен. Остановить: Ctrl+C")
     app.run_polling()
