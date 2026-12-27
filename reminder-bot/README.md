@@ -12,6 +12,10 @@ No commands needed: send any text, then tap when to remind you (10 minutes, 30 m
 
 The menu at the bottom opens your reminders, time zone and language. Reminders can be cancelled or snoozed for 10 minutes with a button.
 
+## Repeating reminders and history
+
+A reminder can be one-time, daily or on selected weekdays. Previously used texts are offered as buttons, and the history can be cleared. If there is no connection at the moment of sending, the bot retries every minute.
+
 ## Commands
 
 | Command | What it does |
